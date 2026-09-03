@@ -102,7 +102,7 @@ Large PRs: files are fetched via the paginated files API (the only endpoint that
 Optional `.pr-sentinel.yml` at the repo root — zero config works out of the box. All fields and their defaults:
 
 ```yaml
-mode: ""                      # preset: fast | balanced | thorough (thorough = all research levers on, max-recall; measured ≈ baseline on flash — overrides the accuracy block)
+mode: ""                      # preset: fast | balanced | thorough. thorough = max-recall: min_support=1 (keep every sample's findings, let the verifier filter — 3-run-confirmed +5pp recall / +6pp F1 on real PRs, D45) + all research levers on, at a higher false-positive rate. overrides the accuracy block.
 provider:
   base_url: https://api.openai.com/v1     # any OpenAI-compatible endpoint
   model: gpt-5-mini
@@ -118,6 +118,7 @@ accuracy:
   samples: 3                  # self-consistency samples per analyst (1 disables the ensemble)
   min_support: 2              # a finding must appear in this many samples to survive the vote
   verifier: true              # run the adjudication pass before the reviewer
+  verifier_aspects: 1         # >1 = multi-angle (MAV) verification; a precision-recall dial (measured a slider, D45)
   adaptive: true              # spend extra samples only on chunks that found something
   cross_file: false           # opt-in extra pass for cross-file issues (1 more call)
   # Research levers (v2.5) — all opt-in, default off. Measured ≈ baseline on flash
@@ -132,7 +133,8 @@ accuracy:
   # Measured: disabling thinking tanks accuracy (~91%→61%), so leave it on.
   analyst_thinking: null      # null = provider default (DeepSeek = on); false/true to force
   reasoning_effort: ""        # "" | low | medium | high (depth when thinking is on)
-  repo_context: false         # prefetch cross-file symbol definitions for context (Python, opt-in, live-path)
+  repo_context: false         # prefetch cross-file symbol definitions for context (Python/JS/TS/Go, opt-in, live-path)
+  structured_signals: false   # compact diff-derived <impact> card (removed guards + contract changes). Measured NEUTRAL/NEGATIVE on the reliable 3-run benchmark (F1 45 vs 53 baseline) — off everywhere; kept as infra (D46)
 min_severity: medium          # report at/above: critical|high|medium|low|nit
 ignore:                       # appended to the built-in skip list
   - "migrations/**"
@@ -155,7 +157,7 @@ gate:
   level: "off"                # fail a Check Run at/above this severity so merges can be required
 sast:
   enabled: false              # run Semgrep over changed files; hits go through the verifier's triage
-  rules: "auto"               # semgrep --config value (needs Semgrep in the runner; opt-in, live-path)
+  rules: "p/default"          # semgrep ruleset (needs Semgrep in the runner; opt-in, live-path; measured FP-safe but no net gain — D39)
 describe: false               # maintain a generated summary in the PR body
 dry_run: false                # estimate cost, post the estimate, no LLM calls
 ```
@@ -256,9 +258,9 @@ The five research levers (debias, calibration, diverse lenses, verdict-first CoT
 
 #### The honest real-PR number (and where the work goes next)
 
-Seeded fixtures measure "does the right agent catch a planted bug with no false positives" — useful, but easy. The harder, truer test (`evals/realpr.py`, v2.6) takes **real merged bug-fix PRs**, reverses them to reintroduce the bug, and checks recall. On **32 such PRs** across 9 repos (requests / flask / httpx / click / pydantic / fastapi / black / express / gin), `deepseek-v4-flash` caught **~24% (23/96 over 3 runs)** diff-only — far below the seeded 91%, and a sobering, honest read on real-world recall (the best commercial tools sit ~45–57% on real PRs per the independent [Martian benchmark](https://www.codeant.ai/blogs/ai-code-review-benchmark-results-from-200-000-real-pull-requests)). The misses are the *context-dependent* defects — a removed workaround, a typing regression, a teardown ordering bug — that no ±N-line reviewer can judge from the diff alone. Closing that gap is the roadmap: **repository-aware context** and **SAST grounding**, not more prompting. We publish the 24% because an honest hard number you can improve beats a flattering easy one you can't.
+Seeded fixtures measure "does the right agent catch a planted bug with no false positives" — useful, but easy. The harder, truer test (`evals/realpr.py`) takes **real merged bug-fix PRs**, reverses them to reintroduce the bug, and checks recall. On **60 such PRs** across 20 repos in Python / JS / TS / Go (requests, flask, django, pydantic, sqlalchemy, scrapy, axios, lodash, vue, gin, cobra, echo, …), `deepseek-v4-flash` catches **28% recall / 71% precision / F1 53** diff-only (a reliable 3-run average on a frozen 60-PR snapshot, run on CI; `mode: thorough` lifts this to **33% / F1 59**) — far below the seeded 91%, and a sobering, honest read on real-world recall (the best commercial tools sit ~45–57% on real PRs per the independent [Martian benchmark](https://www.codeant.ai/blogs/ai-code-review-benchmark-results-from-200-000-real-pull-requests)). The misses are the *context-dependent* defects — a removed workaround, a typing regression, a teardown ordering bug — that no ±N-line reviewer can judge from the diff alone. We tested the obvious fixes against a multi-run benchmark and **measured every one honestly** — most don't beat the baseline: repository-aware context (+3pp, Python-only), SAST grounding (precision-safe, no net recall), an agentic tool-loop (*hurt* recall — attention dilution), deeper reasoning effort (no gain), a bigger same-family model (`deepseek-v4-pro`, *lower*), and structured-signal cards (a single-run win that the reliable 3-run eval *overturned*). The one confirmed lever is `mode: thorough`'s aggregation change (+6pp F1). The ceiling is model capability, not more system — and we publish the honest hard number because one you can improve beats a flattering one you can't.
 
-The first step of that roadmap is already in: an opt-in **repository-context prefetch** (`accuracy.repo_context`) that hands analysts the definitions of the cross-file symbols a diff references. Over 3 runs on the same 32 PRs it moved recall **24% → 27%** — and the per-PR analysis is honest about why: it reliably adds one Python context-dependent catch (a type bug resolved by the imported definitions), with the rest of the delta being run-to-run noise on non-Python files (which get no context). A small, real, Python-only gain that also costs extra fetches per review — so it ships **off by default**, a recommended opt-in for Python-heavy repos. The path to on is language coverage + a clearer margin, not this.
+The first step of that roadmap is already in: an opt-in **repository-context prefetch** (`accuracy.repo_context`) that hands analysts the definitions of the cross-file symbols a diff references. Over 3 runs on the same 32 PRs it moved recall **24% → 27%** — and the per-PR analysis is honest about why: it reliably adds one Python context-dependent catch (a type bug resolved by the imported definitions), with the rest of the delta being run-to-run noise on non-Python files (which get no context). A small, real, Python-only gain that also costs extra fetches per review — so it ships **off by default**, a recommended opt-in for Python-heavy repos. JS/TS (same-file + relative imports) and Go (same-file siblings) coverage is now in; flipping it default-on still waits on a measured multi-language win, not just the coverage.
 
 > Two reasoning facts worth knowing (verified against the DeepSeek API): `deepseek-v4-flash` reasons by default, and **turning that off collapses recall to ~64%** — so the system keeps reasoning on. Reasoning controls are exposed (`accuracy.analyst_thinking`, `reasoning_effort`) but default to the provider's setting.
 
@@ -269,7 +271,7 @@ PR_SENTINEL_API_KEY=sk-... PR_SENTINEL_BASE_URL=https://api.deepseek.com/v1 \
 PR_SENTINEL_MODEL=deepseek-v4-flash python evals/run.py --runs 3
 ```
 
-The unit/integration suite (**241 tests**, LLM and GitHub API fully mocked, no network) runs in CI: `pytest`.
+The unit/integration suite (**256 tests**, LLM and GitHub API fully mocked, no network) runs in CI: `pytest`.
 
 ## On-demand commands
 

@@ -62,6 +62,12 @@ class AccuracyConfig(BaseModel):
     # The adjudication pass: one batched LLM call that confirms/rejects each
     # merged finding against the numbered diff before the reviewer writes prose.
     verifier: bool = True
+    # MAV (D44): number of diverse aspect-rubric verifier passes (1 = the classic
+    # single rubric). >1 runs that many angles (grounding/skeptic/impact/…) and
+    # rejects a finding only on a majority of rejects — recovers the catches a
+    # low min_support surfaces without the false-positive flood a single verifier
+    # lets through. Each extra pass is one more (cheap, cached-prefix) review call.
+    verifier_aspects: int = Field(default=1, ge=1, le=5)
     # Adaptive sampling (V2 P12): spend the first sample, and only draw the
     # remaining samples for chunks where that sample found something worth
     # re-checking. Saves ~40% of calls on clean code without losing the vote
@@ -118,6 +124,12 @@ class AccuracyConfig(BaseModel):
     # opt-in, live-path (needs head-ref fetches). Off by default until a measured
     # win on the real-PR benchmark (more context can also hurt — D34/SWE-PRBench).
     repo_context: bool = False
+    # Compact structured signals (Lever A, D46): hand analysts a small `<impact>` card of
+    # FACTS derived from the diff — removed guards/checks and changed function signatures —
+    # the exact context-dependent miss classes (dropped workaround, typing regression,
+    # caller-contract). "Compression beats expansion": facts, not raw bodies (unlike
+    # repo_context). Diff-only, deterministic, $0, fail-open. Off until a measured win.
+    structured_signals: bool = False
 
 
 class AgentsConfig(BaseModel):
@@ -174,8 +186,11 @@ class SastConfig(BaseModel):
     finding, so the rule engine's noise is filtered by the LLM (SAST-Genius pattern)."""
 
     enabled: bool = False
-    # Semgrep --config value: "auto" | a registry pack (e.g. "p/ci") | a path.
-    rules: str = "auto"
+    # Semgrep --config value: a registry pack (e.g. "p/default", "p/ci") | a path.
+    # NOT "auto": `--config auto` refuses to run when telemetry is disabled and
+    # pings semgrep.dev to pick rules — wrong for a privacy-first tool (measured
+    # 2026-06-17, D39). "p/default" is the broad OSS pack, telemetry-free.
+    rules: str = "p/default"
 
 
 class GateConfig(BaseModel):
@@ -217,13 +232,21 @@ class SentinelConfig(BaseModel):
             self.accuracy.cot = "off"
         elif self.mode == "thorough":
             self.accuracy.samples = 3
-            self.accuracy.min_support = 2
+            # min_support=1: keep every sample's findings and let the verifier filter,
+            # instead of pre-dropping singletons by vote. Measured (D45): on real PRs this
+            # is the single biggest recall lever — vote-then-verify discards real catches
+            # the verifier never sees (+~17pp recall / +12pp F1 same-subset) — at a precision
+            # cost (more false positives on clean code), which is why it's max-recall-only,
+            # not the FP-averse default. balanced/"" keep min_support=2.
+            self.accuracy.min_support = 1
             self.accuracy.verifier = True
             # Max-recall: turn on every research lever for users who want them.
             self.accuracy.debias = True
             self.accuracy.calibration = True
             self.accuracy.lenses = True
             self.accuracy.cot = "brief"
+            # structured_signals deliberately NOT enabled: the reliable 3-run CI A/B showed it
+            # neutral-to-negative (F1 45 vs 53 baseline), so it's off everywhere (D46).
         # "balanced" / "" keep the defaults (samples=3, verifier on, research
         # levers off — measured ≈ baseline on flash, so off by default; D29).
 

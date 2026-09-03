@@ -95,6 +95,8 @@ def config_from_env() -> SentinelConfig:
     config.provider.base_url = os.environ.get("PR_SENTINEL_BASE_URL", config.provider.base_url)
     config.accuracy.samples = int(os.environ.get("PR_SENTINEL_SAMPLES", "3"))
     config.accuracy.verifier = os.environ.get("PR_SENTINEL_VERIFIER", "true").lower() != "false"
+    config.accuracy.verifier_aspects = int(
+        os.environ.get("PR_SENTINEL_VERIFIER_ASPECTS", config.accuracy.verifier_aspects))
     if config.accuracy.samples == 1:
         config.accuracy.min_support = 1
     config.provider.analyst_model = os.environ.get("PR_SENTINEL_ANALYST_MODEL") or None
@@ -109,6 +111,8 @@ def config_from_env() -> SentinelConfig:
     config.accuracy.debias = _flag("PR_SENTINEL_DEBIAS", config.accuracy.debias)
     config.accuracy.calibration = _flag("PR_SENTINEL_CALIBRATION", config.accuracy.calibration)
     config.accuracy.lenses = _flag("PR_SENTINEL_LENSES", config.accuracy.lenses)
+    config.accuracy.structured_signals = _flag(
+        "PR_SENTINEL_SIGNALS", config.accuracy.structured_signals)
     config.accuracy.cot = os.environ.get("PR_SENTINEL_COT", config.accuracy.cot)
     # Reasoning controls (DeepSeek V4). PR_SENTINEL_ANALYST_THINKING: on|off|<unset>
     # (unset = provider default = thinking on for flash); PR_SENTINEL_REASONING_EFFORT:
